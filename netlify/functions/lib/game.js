@@ -1,11 +1,10 @@
 // Pure game logic for Codenames. No network, no storage, easy to unit test.
-// Every function takes a room object and either returns a new value or mutates the room
-// and throws a GameError when the action is not allowed.
+// A room has exactly three seats: the red codemaster, the blue codemaster, and the shared board.
+// Codemasters give clues. Guesses happen on the board. The board never learns unrevealed colors.
 
 import { WORDS } from "./words.js";
 
 export const TEAMS = ["red", "blue"];
-export const ROLES = ["spymaster", "operative"];
 export const BOARD_SIZE = 25;
 export const LOG_LIMIT = 60;
 
@@ -17,7 +16,6 @@ export class GameError extends Error {
 }
 
 export const other = (team) => (team === "red" ? "blue" : "red");
-const who = (room, p) => (room.settings.singleDevice ? cap(room.game.turn) + " team" : `${p.name} (${room.game.turn})`);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ---------- helpers ----------
@@ -31,10 +29,11 @@ export function shuffle(arr, rng = Math.random) {
   return a;
 }
 
-export function cleanName(name) {
+export function cleanName(name, fallback) {
   const n = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 16);
-  if (!n) throw new GameError("Please enter a name.");
-  return n;
+  if (n) return n;
+  if (fallback) return fallback;
+  throw new GameError("Please enter a name.");
 }
 
 function addLog(room, text) {
@@ -42,18 +41,14 @@ function addLog(room, text) {
   if (room.game.log.length > LOG_LIMIT) room.game.log.splice(0, room.game.log.length - LOG_LIMIT);
 }
 
-export function defaultSettings() {
-  return {
-    // Classic rules: operatives see no colors on unrevealed cards.
-    // If true, operatives see their OWN team's unrevealed words highlighted (makes the game much easier).
-    operativesSeeOwnWords: false,
-    // If true, a clue may not contain or be contained in any unrevealed board word (e.g. "farmer" for FARM).
-    strictClues: false,
-    // One-phone mode: a single "table" player runs both teams. Set when the room is created, not editable.
-    singleDevice: false,
-    // If true, there is no shared iPad board. Everyone plays on their own phone.
-    noBoard: false
-  };
+function ensureUniqueName(room, name) {
+  if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+    throw new GameError("That name is already taken in this room.");
+  }
+}
+
+function openCodemasterSeats(room) {
+  return TEAMS.filter((team) => !room.players.some((p) => p.role === "spymaster" && p.team === team));
 }
 
 // ---------- room and players ----------
@@ -64,7 +59,7 @@ export function newRoom(code, now = Date.now()) {
     version: 1,
     createdAt: now,
     updatedAt: now,
-    settings: defaultSettings(),
+    settings: {},
     players: [],
     game: emptyGame()
   };
@@ -98,79 +93,43 @@ function requirePlayer(room, playerId) {
   return p;
 }
 
-function checkSeat(room, team, role, exceptId) {
-  if (!TEAMS.includes(team)) throw new GameError("Pick red or blue.");
-  if (!ROLES.includes(role)) throw new GameError("Pick spymaster or operative.");
-  if (role === "spymaster") {
-    const taken = room.players.find((p) => p.team === team && p.role === "spymaster" && p.id !== exceptId);
-    if (taken) throw new GameError(`The ${team} spymaster seat is taken by ${taken.name}.`);
+// team is set when the room creator picks a color.
+// assignOther (a join) takes the remaining color and ignores any requested team.
+function addCodemaster(room, { id, name, team, assignOther }) {
+  const open = openCodemasterSeats(room);
+  let seat = team;
+  if (assignOther || seat == null || seat === "") {
+    if (open.length === 0) throw new GameError("Both codemaster seats are taken.");
+    seat = open[0];
+  } else {
+    if (!TEAMS.includes(seat)) throw new GameError("Pick red or blue.");
+    if (!open.includes(seat)) throw new GameError(`The ${seat} codemaster seat is taken.`);
   }
-}
-
-export function addPlayer(room, { id, name, team, role }) {
-  if (role === "board") return addBoardPlayer(room, { id, name });
-  name = cleanName(name);
-  if (room.settings.singleDevice) throw new GameError("That room is a one-phone game. Nobody else can join it.");
-  if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
-    throw new GameError("That name is already taken in this room.");
-  }
-  if (room.players.length >= 20) throw new GameError("This room is full.");
-  if (inProgress(room) && role === "spymaster") {
-    throw new GameError("A game is in progress. You can join as an operative for now.");
-  }
-  checkSeat(room, team, role, null);
-  const player = { id, name, team, role };
+  const playerName = cleanName(name, cap(seat));
+  ensureUniqueName(room, playerName);
+  const player = { id, name: playerName, team: seat, role: "spymaster" };
   room.players.push(player);
-  if (room.game.phase !== "lobby") addLog(room, `${name} joined the ${team} team.`);
+  if (room.game.phase !== "lobby") addLog(room, `${playerName} joined as the ${seat} codemaster.`);
   return player;
 }
 
-// Shared iPad "board" seat: a spectator display with no team, no key, and no controls.
+// Shared iPad or TV. It shows the words and accepts guesses, and never receives the key.
 export function addBoardPlayer(room, { id, name }) {
-  if (room.settings.singleDevice) throw new GameError("That room is a one-phone game. Nobody else can join it.");
-  if (room.settings.noBoard) throw new GameError("This room has no shared board. Join as red or blue on your phone.");
-  const taken = room.players.find((p) => p.role === "board");
-  if (taken) throw new GameError(`The shared board is already on ${taken.name}'s device.`);
-  const raw = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 16);
-  name = raw || "Board";
-  if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
-    throw new GameError("That name is already taken in this room.");
+  if (room.players.some((p) => p.role === "board")) {
+    throw new GameError("The board seat is already taken.");
   }
-  if (room.players.length >= 20) throw new GameError("This room is full.");
-  const player = { id, name, team: null, role: "board" };
+  const playerName = cleanName(name, "Board");
+  ensureUniqueName(room, playerName);
+  const player = { id, name: playerName, team: null, role: "board" };
   room.players.push(player);
-  if (room.game.phase !== "lobby") addLog(room, `${name} joined as the shared board.`);
+  if (room.game.phase !== "lobby") addLog(room, `${playerName} joined as the board.`);
   return player;
 }
 
-export const isBoard = (p) => p && p.role === "board";
-
-
-// One-phone mode: the only player is the "table" and acts for whichever team is up.
-export function addTablePlayer(room, id) {
-  room.settings.singleDevice = true;
-  const player = { id, name: "Table", team: null, role: "table" };
-  room.players.push(player);
-  return player;
-}
-
-const isTable = (room, p) => room.settings.singleDevice && p.role === "table";
-
-export function setProfile(room, playerId, { team, role }) {
-  const p = requirePlayer(room, playerId);
-  if (room.settings.singleDevice) throw new GameError("Seats are not used in one-phone mode.");
-  if (inProgress(room)) throw new GameError("You cannot change seats during a game.");
-  if (role === "board") {
-    if (room.settings.noBoard) throw new GameError("This room has no shared board.");
-    const taken = room.players.find((x) => x.role === "board" && x.id !== p.id);
-    if (taken) throw new GameError(`The shared board is already on ${taken.name}'s device.`);
-    p.team = null;
-    p.role = "board";
-    return;
-  }
-  checkSeat(room, team, role, p.id);
-  p.team = team;
-  p.role = role;
+export function addPlayer(room, opts) {
+  if (opts.role === "board") return addBoardPlayer(room, opts);
+  if (opts.role !== "spymaster") throw new GameError("Join as a codemaster or as the board.");
+  return addCodemaster(room, opts);
 }
 
 export function removePlayer(room, playerId) {
@@ -180,18 +139,12 @@ export function removePlayer(room, playerId) {
   return p;
 }
 
-export function setSettings(room, playerId, patch) {
-  requirePlayer(room, playerId);
-  if (inProgress(room)) throw new GameError("Change settings before the game starts.");
-  for (const key of ["operativesSeeOwnWords", "strictClues", "noBoard"]) {
-    if (key in patch) {
-      const value = Boolean(patch[key]);
-      if (key === "noBoard" && value && room.players.some((p) => p.role === "board")) {
-        throw new GameError("Someone is already the shared board. They need to switch seats first.");
-      }
-      room.settings[key] = value;
-    }
-  }
+function hasCodemaster(room, team) {
+  return room.players.some((p) => p.role === "spymaster" && p.team === team);
+}
+
+function hasBoard(room) {
+  return room.players.some((p) => p.role === "board");
 }
 
 // ---------- starting a game ----------
@@ -219,11 +172,9 @@ export function generateBoard(rng = Math.random, words = WORDS) {
 export function startGame(room, playerId, rng = Math.random, words = WORDS, force = false) {
   requirePlayer(room, playerId);
   if (inProgress(room) && !force) throw new GameError("A game is already running.");
-  for (const team of room.settings.singleDevice ? [] : TEAMS) {
-    const mine = room.players.filter((p) => p.team === team);
-    if (!mine.some((p) => p.role === "spymaster")) throw new GameError(`The ${team} team needs a spymaster.`);
-    if (!mine.some((p) => p.role === "operative")) throw new GameError(`The ${team} team needs at least one operative.`);
-  }
+  if (!hasCodemaster(room, "red")) throw new GameError("Waiting for the red codemaster.");
+  if (!hasCodemaster(room, "blue")) throw new GameError("Waiting for the blue codemaster.");
+  if (!hasBoard(room)) throw new GameError("Waiting for the board.");
   const { board, startingTeam } = generateBoard(rng, words);
   room.game = {
     ...emptyGame(),
@@ -258,10 +209,6 @@ export function validateClue(room, rawWord) {
   const lower = word.toLowerCase();
   const live = room.game.board.filter((c) => !c.revealed).map((c) => c.word.toLowerCase());
   if (live.includes(lower)) throw new GameError("The clue cannot be a word on the board.");
-  if (room.settings.strictClues) {
-    const hit = live.find((w) => w.includes(lower) || lower.includes(w));
-    if (hit) throw new GameError(`The clue is too close to the board word "${hit.toUpperCase()}".`);
-  }
   return word;
 }
 
@@ -269,8 +216,8 @@ export function giveClue(room, playerId, rawWord, rawNumber) {
   const p = requirePlayer(room, playerId);
   const g = room.game;
   if (g.phase !== "clue") throw new GameError("It is not time for a clue.");
-  if (!isTable(room, p) && (p.role !== "spymaster" || p.team !== g.turn)) {
-    throw new GameError(`Only the ${g.turn} spymaster can give the clue.`, 403);
+  if (p.role !== "spymaster" || p.team !== g.turn) {
+    throw new GameError(`Only the ${g.turn} codemaster can give the clue.`, 403);
   }
   const word = validateClue(room, rawWord);
   const number = Number(rawNumber);
@@ -279,7 +226,7 @@ export function giveClue(room, playerId, rawWord, rawNumber) {
   g.guessesLeft = number + 1;
   g.guessesMade = 0;
   g.phase = "guess";
-  addLog(room, `${cap(g.turn)} spymaster${isTable(room, p) ? "" : " " + p.name}: "${word}" for ${number}.`);
+  addLog(room, `${cap(g.turn)} codemaster ${p.name}: "${word}" for ${number}.`);
 }
 
 function endTurn(room) {
@@ -306,10 +253,8 @@ function finish(room, winner, reason, by = "cards") {
 export function guess(room, playerId, index) {
   const p = requirePlayer(room, playerId);
   const g = room.game;
-  if (g.phase !== "guess") throw new GameError("Wait for the spymaster's clue first.");
-  if (!isTable(room, p) && (p.role !== "operative" || p.team !== g.turn)) {
-    throw new GameError(`Only ${g.turn} operatives can guess right now.`, 403);
-  }
+  if (g.phase !== "guess") throw new GameError("Wait for the codemaster's clue first.");
+  if (p.role !== "board") throw new GameError("Guesses are made on the board.", 403);
   if (!Number.isInteger(index) || index < 0 || index >= g.board.length) throw new GameError("That card does not exist.");
   const card = g.board[index];
   if (card.revealed) throw new GameError("That card is already revealed.");
@@ -321,24 +266,24 @@ export function guess(room, playerId, index) {
   const word = card.word.toUpperCase();
 
   if (card.color === "assassin") {
-    addLog(room, `${who(room, p)} picked ${word}. It was the assassin!`);
+    addLog(room, `${p.name} picked ${word}. It was the assassin!`);
     finish(room, other(team), `${cap(team)} hit the assassin.`, "assassin");
     return card;
   }
 
   const left = remaining(room);
   if (card.color === "neutral") {
-    addLog(room, `${who(room, p)} picked ${word}. Neutral bystander. Turn over.`);
+    addLog(room, `${p.name} picked ${word}. Neutral bystander. Turn over.`);
     endTurn(room);
   } else if (card.color === team) {
-    addLog(room, `${who(room, p)} picked ${word}. Correct!`);
+    addLog(room, `${p.name} picked ${word}. Correct!`);
     if (left[team] === 0) finish(room, team, "All their cards are found.");
     else if (g.guessesLeft <= 0) {
       addLog(room, "No guesses left.");
       endTurn(room);
     }
   } else {
-    addLog(room, `${who(room, p)} picked ${word}. That belongs to ${card.color}. Turn over.`);
+    addLog(room, `${p.name} picked ${word}. That belongs to ${card.color}. Turn over.`);
     if (left[card.color] === 0) finish(room, card.color, "Their last card was revealed.");
     else endTurn(room);
   }
@@ -349,9 +294,9 @@ export function passTurn(room, playerId) {
   const p = requirePlayer(room, playerId);
   const g = room.game;
   if (g.phase !== "guess") throw new GameError("There is no turn to end yet.");
-  if (!isTable(room, p) && p.team !== g.turn) throw new GameError("It is not your team's turn.", 403);
+  if (p.role !== "board") throw new GameError("Only the board can end the turn.", 403);
   if (g.guessesMade < 1) throw new GameError("Make at least one guess before ending the turn.");
-  addLog(room, `${isTable(room, p) ? cap(g.turn) + " team" : p.name} ended the ${g.turn} turn.`);
+  addLog(room, `${p.name} ended the ${g.turn} turn.`);
   endTurn(room);
 }
 
@@ -360,18 +305,14 @@ export function passTurn(room, playerId) {
 export function viewFor(room, playerId) {
   const me = findPlayer(room, playerId);
   const g = room.game;
-  const over = g.phase === "over";
-  const canSeeAll = over || (me && (me.role === "spymaster" || isTable(room, me)));
+  // Codemasters always see the full key. The board sees a color only after that card is revealed.
+  const seesKey = me && me.role === "spymaster";
 
-  const board = g.board.map((c) => {
-    let color = null;
-    if (c.revealed || canSeeAll) color = c.color;
-    else if (
-      room.settings.operativesSeeOwnWords &&
-      me && me.role === "operative" && c.color === me.team
-    ) color = c.color;
-    return { word: c.word, revealed: c.revealed, color };
-  });
+  const board = g.board.map((c) => ({
+    word: c.word,
+    revealed: c.revealed,
+    color: c.revealed || seesKey ? c.color : null
+  }));
 
   return {
     code: room.code,

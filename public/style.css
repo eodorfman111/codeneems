@@ -189,7 +189,7 @@ body.shake #app { animation: shake .09s 14 .9s; }
 @media (min-width: 700px) { #app { max-width: 720px; } .card { font-size: 16px; } .card.l8 { font-size: 14px; } .card.l10 { font-size: 12px; } .card.l12 { font-size: 10.5px; } }
 @media (prefers-reduced-motion: reduce) { body.turn-red::after, body.turn-blue::after { animation: none; } }
 
-/* ----- shared board (iPad) ----- */
+/* ----- shared board (iPad or TV): wider layout, same team glow and banner as the phones ----- */
 body.board-screen #app { max-width: 860px; padding-top: 10px; }
 .board-head { text-align: center; letter-spacing: .12em; text-transform: uppercase; font-weight: 700; padding: 4px 0 10px; }
 .score.quiet div { border-color: transparent !important; }

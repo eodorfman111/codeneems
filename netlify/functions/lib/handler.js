@@ -58,18 +58,12 @@ async function mutate(store, code, fn, now = Date.now()) {
 
 async function create(store, body, now) {
   await sweep(store, now);
+  if (body.team !== "red" && body.team !== "blue") throw new GameError("Pick red or blue.");
   const playerId = crypto.randomUUID();
   for (let i = 0; i < 20; i++) {
     const code = makeCode();
     const room = game.newRoom(code, now);
-    if (body.singleDevice) game.addTablePlayer(room, playerId);
-    else {
-      if (body.noBoard && body.role === "board") {
-        throw new GameError("Pick red or blue. A no-board room has no shared iPad.");
-      }
-      if (body.noBoard) room.settings.noBoard = true;
-      game.addPlayer(room, { id: playerId, name: body.name, team: body.team, role: body.role });
-    }
+    game.addPlayer(room, { id: playerId, name: body.name, team: body.team, role: "spymaster" });
     const w = await store.setJSON(key(code), room, { onlyIfNew: true });
     if (w.modified) return json({ code, playerId, state: game.viewFor(room, playerId) });
   }
@@ -79,9 +73,18 @@ async function create(store, body, now) {
 async function join(store, body, now) {
   const code = normCode(body.code);
   if (code.length !== 4) return fail("Room codes are 4 letters.");
+  if (body.role && body.role !== "board" && body.role !== "spymaster") {
+    throw new GameError("Join as a codemaster or as the board.");
+  }
+  const role = body.role === "board" ? "board" : "spymaster";
   const playerId = crypto.randomUUID();
   const { room } = await mutate(store, code, (room) => {
-    game.addPlayer(room, { id: playerId, name: body.name, team: body.team, role: body.role });
+    game.addPlayer(room, {
+      id: playerId,
+      name: body.name,
+      role,
+      assignOther: role === "spymaster"
+    });
   }, now);
   return json({ code, playerId, state: game.viewFor(room, playerId) });
 }
@@ -103,8 +106,6 @@ async function action(store, body, now) {
   let left = false;
   const { room } = await mutate(store, code, (room) => {
     switch (body.type) {
-      case "profile": return game.setProfile(room, pid, { team: body.team, role: body.role });
-      case "settings": return game.setSettings(room, pid, body.settings || {});
       case "start": return game.startGame(room, pid, Math.random, undefined, Boolean(body.force));
       case "clue": return game.giveClue(room, pid, body.word, body.number);
       case "guess": return game.guess(room, pid, body.index);
