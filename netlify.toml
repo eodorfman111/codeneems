@@ -1,6 +1,7 @@
 [build]
   publish = "public"
-  # No build step: the frontend is plain HTML, CSS and JS.
+  # No build step. A no-op overrides a build command saved in the Netlify UI.
+  command = ":"
 
 [functions]
   directory = "netlify/functions"
