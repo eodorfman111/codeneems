@@ -1,0 +1,12 @@
+[build]
+  publish = "public"
+  # No build step: the frontend is plain HTML, CSS and JS.
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[dev]
+  framework = "#static"
+  publish = "public"
+  port = 8888

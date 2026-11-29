@@ -1,0 +1,17 @@
+{
+  "name": "codenames-netlify",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multiplayer Codenames for phones and iPads. Static frontend plus Netlify Functions and Netlify Blobs.",
+  "type": "module",
+  "scripts": {
+    "dev": "netlify dev",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^10.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
